@@ -1,0 +1,61 @@
+# Survey inputs and generated reporting outputs
+/Survey Data/
+/Output/
+/data/
+/inputs/
+/raw/
+/output/
+*.sav
+*.zsav
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.tsv
+*.pptx
+*.rds
+*.RData
+
+# Only these aggregate, fully synthetic demonstration outputs are public.
+/examples/output/*
+!/examples/output/synthetic_checks.csv
+!/examples/output/synthetic_qa_counts.csv
+!/examples/output/synthetic_response_counts.png
+
+# R / RStudio session files and caches
+.Rhistory
+.Ruserdata
+.Rapp.history
+.Rproj.user/
+*_cache/
+*_files/
+.Renviron
+.Renviron.*
+!.Renviron.example
+.Rprofile
+
+# Local credentials and environment files
+.env
+.env.*
+*credentials*.json
+*service-account*.json
+*service_account*.json
+.httr-oauth
+/local-config/
+/secrets/
+*.local.*
+*.pem
+*.key
+
+# Temporary and editor files
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+~$*
+
+# Operating system files
+.DS_Store
+Thumbs.db
