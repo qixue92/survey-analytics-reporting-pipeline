@@ -1,0 +1,1150 @@
+---
+title: "COS Report Templates"
+author: "ECRBI"
+output: html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(officer)
+library(mschart)
+library(flextable)
+library(haven)
+# Run all seven stages in the same R project/session. Do not set an absolute wd.
+knitr::opts_knit$set(root.dir = getwd())
+```
+
+### COUNTRY-SPECIFIC CONFIGURATION & MAPPINGS
+
+```{r country_config}
+# country_name and current_year come from Instrument; previous_year from Appendix C.
+file_paths <- list(ppt_template = "Survey Data/FY26 report template.pptx", benchmark_data = NULL)
+output_file <- file.path("Output", paste0(gsub(" ", "_", country_name), "_COS_", current_year, "_Report.pptx"))
+# Use a blank, approved template with the matching slide structure. Confirm before run.
+template_layout_reviewed <- FALSE
+use_history <- TRUE # FALSE for countries with no comparable historical survey
+# Example slide numbers for a matching survey report template.
+# Change only the RHS position when the matching template uses a different index.
+slide_ids <- c("5" = 5L, "6" = 6L, "10" = 10L, "11" = 11L, "12" = 12L,
+  "13" = 13L, "14" = 14L, "15" = 15L, "17" = 17L, "19" = 19L, "22" = 22L,
+  "24" = 24L, "25" = 25L, "26" = 26L, "28" = 28L, "31" = 31L, "32" = 32L,
+  "33" = 33L, "35" = 35L, "36" = 36L, "37" = 37L, "39" = 39L, "40" = 40L, "41" = 41L)
+# Uganda example: no unified-leadership questions; benchmark not supplied.
+# Skipped template slides are NOT deleted or populated; finish/remove them manually.
+skip_slides <- c(15L, 22L)
+# Key item IDs from current country questionnaire. Keep consistent with qualitative export.
+trust_q <- trust_org
+relevance_q <- relevance_org
+effect_org_q <- effect_org
+wbg_effectiveness_q <- effectiveness_q
+famil_wbg <- "Q2"
+trust_wbg <- "A1_4"
+relevance_wbg <- "A2_1"
+effect_wbg <- "A3_1"
+more_jobs_items <- c("A5_1", "A5_2")
+# Separate cross-year methodology mapping, NOT the Appendix B regrouping.
+# Historical codes here are AFTER Appendix C's historical Q1 recode.
+stakeholder_mapping_comparison <- tribble(
+  ~label, ~current_nums, ~previous_nums,
+  "Government Principals", "1,2", "1,2",
+  "Government Institutions", "3", "3",
+  "Local Government", "4", "4",
+  "Bilateral or Multilateral Agency", "5", "5",
+  "Civil Society", "6", "6",
+  "Private Sector", "7", "7",
+  "Academia / Research Centers", "8", "8",
+  "Media", "9", "9",
+  "Other", "10", "10"
+)
+# Optional EXISTING slide 15 only: no separate regional benchmarking workflow.
+# Supply the approved aggregate SAV and confirm its codes if enabling slide 15.
+benchmark_year_code <- 14 # Example FY25 code; confirm against the benchmark dataset
+benchmark_year_label <- "FY25"
+benchmark_region_code <- NA_real_
+benchmark_afr_region_code <- NA_real_ # NA for non-African regional comparison
+benchmark_institution_code <- NA_real_
+benchmark_region_label <- "Other regional countries"
+benchmark_institution_label <- "Other IDA/IBRD countries"
+benchmark_country_label <- country_name # Exact label in aggregate SAV
+```
+
+### Load template and data
+
+```{r data_setup}
+required_objects <- c("excel_data", "excel_data_re", "fd", "ques", "score_q", "mean_q", "prop_q", "question_vars", "family_items", "stakeholder_labels", "stakeholder_mapping_report", "stakeholder_header_labels", "Q1r2", "sav_data", "anova_p")
+if (use_history) required_objects <- c(required_objects, "history_data", "final", "previous_year")
+missing_objects <- required_objects[!vapply(required_objects, exists, logical(1), inherits = TRUE)]
+if (length(missing_objects)) stop("Run Instrument, Appendix B and (if applicable) C first. Missing: ", paste(missing_objects, collapse = ", "))
+if (!template_layout_reviewed) stop("Review the blank PPTX layout/slide IDs and set template_layout_reviewed = TRUE in the configuration.")
+if (!file.exists(file_paths$ppt_template)) stop("PowerPoint template not found: ", file_paths$ppt_template)
+ppt <- read_pptx(file_paths$ppt_template)
+if (!use_history) skip_slides <- unique(c(skip_slides, 41L))
+if (any(!skip_slides %in% as.integer(names(slide_ids)))) stop("Invalid skip_slides code.")
+active_ids <- unname(slide_ids[!as.integer(names(slide_ids)) %in% skip_slides])
+if (anyNA(active_ids) || any(active_ids < 1L | active_ids > length(ppt)) || anyDuplicated(active_ids)) stop("Slide IDs do not match template. Review slide_ids.")
+if (!15L %in% skip_slides && (is.null(file_paths$benchmark_data) || !file.exists(file_paths$benchmark_data) || is.na(benchmark_region_code) || is.na(benchmark_institution_code))) stop("Supply approved benchmark data/codes, or add 15 to skip_slides.")
+if (!22L %in% skip_slides && (is.na(unified_awareness) || is.na(unified_outcomes))) stop("No unified-leadership questions. Add 22 to skip_slides, or correct Instrument mapping.")
+valid_scale_range <- 1:10
+# Scale missing codes only: never remove a legitimate single-choice category 11.
+df_current <- excel_data %>% mutate(across(all_of(score_q), ~ ifelse(.x %in% valid_scale_range, .x, NA_real_)))
+# Appendix B groups are retained for stakeholder slides; current overall stays ungrouped.
+df_group <- excel_data_re %>% mutate(across(all_of(score_q), ~ ifelse(.x %in% valid_scale_range, .x, NA_real_)))
+if (use_history) df_previous <- history_data
+stakeholder_mapping_base <- tibble(Q1 = as.numeric(names(stakeholder_labels)), original_label = unname(stakeholder_labels))
+kpi_vars <- c(famil_wbg, trust_wbg, relevance_wbg, effect_wbg)
+stopifnot(all(kpi_vars %in% score_q))
+if (!13L %in% skip_slides && (length(more_jobs_items) != 2 || !all(more_jobs_items %in% score_q))) stop("Review the two job-creation item IDs.")
+```
+
+### Cross-year comparison
+
+```{r cross_year_mappings}
+report_years <- current_year
+if (use_history) {
+  report_years <- c(current_year, previous_year)
+  crossyear <- final %>% left_join(fd, by = "Question") %>%
+    mutate(text = if_else(!is.na(p_value) & p_value < 0.05, paste0(text, "*"), text)) %>%
+    select(Question, text, all_of(paste0(report_years, "_mean"))) %>%
+    set_names(c("Question", "text", report_years))
+} else {
+  crossyear <- tibble(Question = score_q,
+    !!current_year := vapply(df_current[score_q], function(x) if (any(!is.na(x))) mean(x, na.rm = TRUE) else NA_real_, numeric(1))) %>%
+    left_join(fd, by = "Question") %>% select(Question, text, all_of(current_year))
+}
+if (!all(kpi_vars %in% crossyear$Question)) stop("Missing KPI comparisons. Review Appendix C mapping; do not invent historical matches.")
+# Build once; used by slides 6 and 10.
+kpi <- crossyear %>% filter(Question %in% kpi_vars) %>%
+  arrange(Question != famil_wbg, desc(.data[[current_year]])) %>%
+  mutate(significant = str_detect(as.character(text), "\\*$"),
+    text = case_when(
+      Question == trust_wbg ~ "Trust the WBG to do what is right",
+      Question == relevance_wbg ~ paste0("Relevant to the development of ", country_name),
+      Question == effect_wbg ~ paste0("Effectiveness in helping ", country_name, " achieve development results"),
+      Question == famil_wbg ~ "Familiarity with the WBG",
+      TRUE ~ as.character(text)),
+    text = if_else(significant, paste0(text, "*"), text)) %>% select(-significant)
+kpi_long <- kpi %>% pivot_longer(cols = all_of(report_years), names_to = "Year", values_to = "Mean") %>%
+  mutate(text = factor(text, levels = unique(kpi$text)), Year = factor(Year, levels = report_years))
+```
+
+### HELPER FUNCTIONS
+
+```{r helper_functions}
+get_question_text <- function(question_code, question_df = fd) {
+  x <- question_df$text[match(question_code, question_df$Question)]
+  if (is.na(x)) stop("Missing question label: ", question_code)
+  x
+}
+make_crossyear <- function(df, prefixes, current_year, previous_year = NULL) {
+  vars <- unique(unlist(lapply(prefixes, family_items, vars = df$Question)))
+  if (!length(vars)) stop("No matching comparison items for ", paste(prefixes, collapse = ", "))
+  df %>% filter(Question %in% vars) %>% arrange(desc(.data[[current_year]])) %>%
+    mutate(text = forcats::fct_inorder(text)) %>%
+    pivot_longer(cols = all_of(report_years), names_to = "Year", values_to = "Mean") %>%
+    mutate(Year = factor(Year, levels = report_years))
+}
+parse_nums <- function(num_string) as.numeric(strsplit(num_string, ",")[[1]])
+perform_anova_test <- function(data, value_var, group_var) anova_p(data[[value_var]], data[[group_var]])
+summarise_donut_var <- function(df, var) {
+  if (length(var) != 1 || is.na(var) || !var %in% score_q) stop("Missing/invalid scale variable: ", paste(var, collapse = ", "))
+  x <- df[[var]]
+  group <- case_when(x %in% 1:4 ~ "1-4", x %in% 5:7 ~ "5-7", x %in% 8:10 ~ "8-10", TRUE ~ NA_character_)
+  tab <- table(factor(group, levels = c("1-4", "5-7", "8-10")))
+  if (!sum(tab)) stop("No valid scale responses in ", var, ". Review slide before proceeding.")
+  tibble(group = factor(names(tab), levels = names(tab)), n = as.integer(tab))
+}
+process_multiselect_questions <- function(data, var_pattern, exclude_vars = NULL) {
+  # var_pattern is the actual question-family ID, not an unrestricted regex.
+  vars <- setdiff(family_items(var_pattern, mean_q), exclude_vars)
+  if (!length(vars)) stop("Missing multi-select family: ", var_pattern)
+  sub <- data[vars]
+  n_respondents <- sum(rowSums(!is.na(sub)) > 0)
+  if (!n_respondents) stop("No responses in ", var_pattern, ". Review the corresponding slide.")
+  processed_data <- tibble(question = vars,
+    count = vapply(sub, function(x) sum(x == 1, na.rm = TRUE), integer(1)),
+    percentage = vapply(sub, function(x) if (any(!is.na(x))) mean(x, na.rm = TRUE) else NA_real_, numeric(1))) %>%
+    left_join(fd, by = c("question" = "Question")) %>% arrange(desc(percentage))
+  list(data = processed_data, n = n_respondents)
+}
+process_single_choice <- function(data, var) {
+  if (length(var) != 1 || is.na(var) || !var %in% prop_q) stop("Missing single-choice variable: ", paste(var, collapse = ", "))
+  vals <- unname(attr(sav_data[[var]], "labels"))
+  vals <- vals[!vals %in% -99]
+  tab <- table(factor(data[[var]], levels = vals))
+  if (!sum(tab)) stop("No valid responses in ", var)
+  tibble(value = vals, n = as.integer(tab), Question = paste0(var, "_", vals), percentage = as.numeric(tab) / sum(tab)) %>%
+    left_join(fd, by = "Question")
+}
+process_scale_items <- function(data, question_prefix) {
+  vars <- family_items(question_prefix, score_q)
+  if (!length(vars)) stop("Missing scale family: ", question_prefix)
+  tibble(Question = vars, Mean = vapply(data[vars], function(x) if (any(!is.na(x))) mean(x, na.rm = TRUE) else NA_real_, numeric(1)),
+    N = vapply(data[vars], function(x) sum(!is.na(x)), integer(1))) %>% left_join(fd, by = "Question") %>% arrange(desc(Mean))
+}
+calc_summary_stats <- function(data, group_vars, value_var) {
+  data %>% filter(!is.na(.data[[value_var]])) %>% group_by(across(all_of(group_vars))) %>%
+    summarise(mean = mean(.data[[value_var]]), se = sd(.data[[value_var]]) / sqrt(n()), n = n(), .groups = "drop")
+}
+# Keep the original editable mschart chart types and positions. Do not introduce new packages.
+create_horizontal_bar_chart <- function(data, x_var, y_var, title = NULL, xlab = NULL, ylab = NULL) {
+  ms_barchart(data = data, x = x_var, y = y_var) %>% as_bar_stack(dir = "horizontal") %>%
+    chart_labels(title = title, xlab = xlab, ylab = ylab) %>% chart_theme(legend_position = "n")
+}
+create_grouped_bar_chart <- function(data, x_var, y_var, group_var, title = NULL, xlab = NULL, ylab = NULL, legend_pos = "r") {
+  ms_barchart(data = data, x = x_var, y = y_var, group = group_var) %>%
+    chart_labels(title = title, xlab = xlab, ylab = ylab) %>% chart_theme(legend_position = legend_pos)
+}
+# Legacy "donut-like" placeholder: one stacked bar, correct proportions. Convert
+# to the approved editable donut style in PowerPoint if required by the template.
+create_donut_like_chart <- function(data, title = NULL, x = "group", y = "n") {
+  if (!nrow(data) || sum(data[[y]], na.rm = TRUE) <= 0) stop("No data for a donut-like chart.")
+  dd <- tibble(category = factor(as.character(data[[x]]), levels = unique(as.character(data[[x]]))),
+    base = "All respondents", proportion = data[[y]] / sum(data[[y]], na.rm = TRUE))
+  ms_barchart(data = dd, x = "base", y = "proportion", group = "category") %>%
+    as_bar_stack(dir = "horizontal") %>% chart_data_labels(show_val = TRUE, position = "ctr", num_fmt = "0%") %>%
+    chart_labels(title = title) %>% chart_ax_x(display = FALSE) %>% chart_ax_y(display = FALSE) %>% chart_theme(legend_position = "n")
+}
+populate_slide <- function(ppt_obj, slide_index, question_text, chart_obj, chart_title = NULL,
+  text_location = ph_location_type("body"), chart_location) {
+  ppt_obj %>% on_slide(index = slide_index) %>% ph_with(value = question_text, location = text_location) %>%
+    ph_with(value = chart_obj, location = chart_location)
+}
+comms_transposed <- function(df, fd, group_col = "Q1r", item_regex = pref_source) {
+  # Overall is ALL respondents, even if Other is excluded from stakeholder columns.
+  all_result <- process_multiselect_questions(df_current, item_regex)$data
+  vars <- all_result$question
+  wide <- tibble(question = vars, Item = all_result$text, `All respondents` = round(all_result$percentage * 100))
+  for (g in Q1r2) {
+    sub <- df[df[[group_col]] == g & !is.na(df[[group_col]]), vars, drop = FALSE]
+    wide[[as.character(g)]] <- round(vapply(sub, function(x) if (any(!is.na(x))) mean(x, na.rm = TRUE) * 100 else NA_real_, numeric(1)))
+  }
+  select(wide, -question)
+}
+```
+
+### Slide 5 - overview
+
+```{r slide5_overview}
+if (!5L %in% skip_slides) {
+  # Process stakeholder data
+  q1_data_5 <- df_current %>%
+    select(Q1) %>%
+    filter(!is.na(Q1)) %>%
+    left_join(
+      stakeholder_mapping_base %>% 
+        select(Q1, label = original_label),
+      by = "Q1"
+    ) %>%
+    filter(!is.na(label)) %>%
+    count(label) %>%
+    mutate(percentage = n / sum(n)) %>%
+    arrange(desc(percentage))
+
+  # Create chart data
+  chart_data_5 <- q1_data_5 %>%
+    transmute(
+      option_label = factor(label, levels = rev(label)),
+      pct = percentage
+    ) %>%
+    as.data.frame()
+
+  # Create chart
+  chart_5 <- create_horizontal_bar_chart(
+    data = chart_data_5,
+    x_var = "option_label",
+    y_var = "pct",
+    ylab = "Percentage of Respondents"
+  )
+
+  # Generate question text
+  N_Q1_5 <- sum(!is.na(df_current$Q1))
+  question_text_5 <- sprintf("%s (Percentage of Respondents, N=%d)", get_question_text("Q1"), N_Q1_5)
+
+  # Populate slide
+  ppt_output_5 <- populate_slide(
+    ppt, slide_ids[["5"]], question_text_5, chart_5,
+    text_location = ph_location(left = 7.75, top = 7, width = 5.16, height = 5),
+    chart_location = ph_location(left = 7.75, top = 1.4, width = 5.16, height = 5, newlabel = "barchart")
+  )
+
+  ppt <- ppt_output_5
+} else {
+  message("Slide 5 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 6 - KPIs
+
+```{r slide6_KPIs}
+if (!6L %in% skip_slides) {
+  chart_kpi <- create_grouped_bar_chart(
+    data = kpi_long,
+    x_var = "text",
+    y_var = "Mean",
+    group_var = "Year"
+  )
+
+  ppt <- ppt %>%
+    on_slide(index = slide_ids[["6"]]) %>%
+    ph_with(
+      value = chart_kpi,
+      location = ph_location(left = 1.97, top = 3.88, width = 5.88, height = 3.48, newlabel = "year_comp")
+    )
+} else {
+  message("Slide 6 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 10 - fam groups
+
+```{r slide10_fam_groups}
+if (!10L %in% skip_slides) {
+  q2_data_10 <- df_group %>%
+    select(Q1r, !!sym(famil_wbg)) %>%
+    filter(!is.na(Q1r), !is.na(!!sym(famil_wbg)), !!sym(famil_wbg) %in% valid_scale_range) %>%
+    left_join(
+      stakeholder_mapping_report %>% 
+        rename(label = stakeholder_group),
+      by = "Q1r"
+    ) %>%
+    filter(!is.na(label))
+
+  # Calculate overall average
+  overall_avg_10 <- df_current %>%
+    filter(!is.na(!!sym(famil_wbg)), !!sym(famil_wbg) %in% valid_scale_range) %>%
+    summarise(
+      label = "All Respondents",
+      mean = mean(!!sym(famil_wbg), na.rm = TRUE),
+      se = sd(!!sym(famil_wbg), na.rm = TRUE) / sqrt(n()),
+      n = n()
+    )
+
+  # Calculate stakeholder averages
+  stakeholder_stats_10 <- calc_summary_stats(q2_data_10, "label", famil_wbg) %>%
+    arrange(desc(mean))
+
+  # Test for significance
+  p_value_10 <- perform_anova_test(q2_data_10, famil_wbg, "label")
+  if(!is.na(p_value_10) && p_value_10 < 0.05) {
+    overall_avg_10$label <- "All Respondents*"
+  }
+
+  # Combine data
+  summary_stats_10 <- bind_rows(overall_avg_10, stakeholder_stats_10) %>%
+    mutate(label = factor(label, levels = label))
+
+  # Create chart
+  chart_10 <- ms_barchart(
+    data = summary_stats_10,
+    x = "label", 
+    y = "mean"
+  ) %>%
+    chart_theme(legend_position = "n")
+
+
+  ########################### Familiarity by Year ########################################
+
+  if (use_history) {
+    famil_yc <- kpi_long %>% filter(Question == famil_wbg)
+    famil_year_sig <- any(str_detect(as.character(famil_yc$text), "\\*$"), na.rm = TRUE)
+    famil_yc$text <- paste0("Familiarity (Year comparison)", if (famil_year_sig) "*" else "")
+    chart_famil_yc <- create_grouped_bar_chart(data = famil_yc, x_var = "text", y_var = "Mean", group_var = "Year")
+  }
+
+  ########################### Familiarity by Collaboration ########################################
+
+  famil_cc = df_current %>% select(Q2, Q3) %>% filter(Q3 %in% c(1, 2), !is.na(Q2)) %>% group_by(Q3) %>% summarize (mean(Q2, na.rm=T)) %>% 
+    mutate(Legend = case_when(Q3 == "1" ~ "Collaborate",
+                              Q3 == "2" ~ "Don't Collaborate"))
+
+  if (!nrow(famil_cc)) stop("No valid familiarity responses by collaboration group.")
+  famil_cc$text <- "Familiarity (Level of collaboration)"
+
+  colnames(famil_cc) <- c("Q3", "Mean", "Legend", "text")
+
+  chart_famil_cc = create_grouped_bar_chart(
+    data = famil_cc,
+    x_var = "text",
+    y_var = "Mean",
+    group_var = "Legend"
+  )  
+
+  ppt_output_10 <- ppt %>%
+    on_slide(index = slide_ids[["10"]]) %>%
+    ph_with(value = chart_10, location = ph_location(left = 7.25, top = 2.08, width = 5.7, height = 4.87, newlabel = "famil_all")) %>%
+    ph_with(value = chart_famil_cc,location =  ph_location(left = 2.09, top = 4.15,  width = 4.77, height = 2.05, newlabel = "year_comp"))
+
+  if (use_history) ppt_output_10 <- ppt_output_10 %>% ph_with(value = chart_famil_yc, location = ph_location(left = 2.09, top = 2.09, width = 4.77, height = 2.05, newlabel = "year_comp"))
+  ppt <- ppt_output_10
+} else {
+  message("Slide 10 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 11 - trust mapping
+
+```{r slide11_trust_mapping}
+if (!11L %in% skip_slides) {
+  ########################### Trust ########################################
+
+  trust_crossyear <- make_crossyear(crossyear, trust_q, current_year, if (use_history) previous_year else NULL)
+
+  chart_11_trust <- create_grouped_bar_chart(
+    data = trust_crossyear,
+    x_var = "text",
+    y_var = "Mean",
+    group_var = "Year"
+  )  
+
+  ########################### Relevance  ########################################
+
+  relevance_crossyear <- make_crossyear(crossyear, relevance_q, current_year, if (use_history) previous_year else NULL)
+
+  chart_11_relevance <- create_grouped_bar_chart(
+    data = relevance_crossyear,
+    x_var = "text",
+    y_var = "Mean",
+    group_var = "Year"
+  )  
+
+  ppt_output_11 <- ppt %>%
+    on_slide(index = slide_ids[["11"]]) %>%
+    ph_with(value = chart_11_relevance, location = ph_location(left = 1.86, top = 3.31, width = 5.28, height = 3.92, newlabel = "year_comp")) %>%
+    ph_with(value = chart_11_trust,     location = ph_location(left = 7.16, top = 1.3, width = 5.72, height = 6, newlabel = "year_comp"))
+
+  ppt <- ppt_output_11
+} else {
+  message("Slide 11 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 12 - rel eff mapping
+
+```{r slide12_rel_eff_mapping}
+if (!12L %in% skip_slides) {
+  effect_org_crossyear <- make_crossyear(crossyear, effect_org_q, current_year, if (use_history) previous_year else NULL)
+  chart_12_effect_org <- create_grouped_bar_chart(
+    data = effect_org_crossyear,
+    x_var = "text",
+    y_var = "Mean",
+    group_var = "Year"
+  )  
+
+  wbg_effectiveness_crossyear <- make_crossyear(crossyear, wbg_effectiveness_q, current_year, if (use_history) previous_year else NULL)
+  chart_12_wbg_effectiveness <- create_grouped_bar_chart(
+    data = wbg_effectiveness_crossyear,
+    x_var = "text",
+    y_var = "Mean",
+    group_var = "Year"
+  )
+
+  ppt_output_12 <- ppt %>%
+    on_slide(index = slide_ids[["12"]]) %>%
+    ph_with(value = chart_12_effect_org, location = ph_location(left = 1.9, top = 2.15, width = 5.15, height = 4.7, newlabel = "effect_org")) %>%
+    ph_with(value = chart_12_wbg_effectiveness, location = ph_location(left = 7.1, top = 1.35, width = 5.65, height = 5.5, newlabel = "wbg_effectiveness"))
+
+  ppt <- ppt_output_12
+} else {
+  message("Slide 12 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 13 - better jobs
+
+```{r slide13_better_jobs}
+if (!13L %in% skip_slides) {
+  donut_1 <- more_jobs_items
+
+  res1 <- summarise_donut_var(df_current, donut_1[1])
+  res2 <- summarise_donut_var(df_current, donut_1[2])
+
+  chart1 <- create_donut_like_chart(res1)
+  chart2 <- create_donut_like_chart(res2)
+
+  ppt <- ppt %>%
+    on_slide(index = slide_ids[["13"]]) %>%
+    ph_with(value = chart1, location = ph_location(left = 2.88, top = 3.3,  width = 3.6, height = 3.6, newlabel = "donut")) %>%
+    ph_with(value = chart2, location = ph_location(left = 7.81, top = 3.3,  width = 3.6, height = 3.6, newlabel = "donut"))
+} else {
+  message("Slide 13 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 14 - stakeholder analysis
+
+```{r slide14_stakeholder_analysis}
+if (!14L %in% skip_slides) {
+  # Clean data for analysis
+  df_slide14 <- df_group %>%
+    mutate(across(c(!!sym(trust_wbg), !!sym(relevance_wbg), !!sym(effect_wbg)), ~ as.numeric(.))) %>%
+    mutate(across(c(!!sym(trust_wbg), !!sym(relevance_wbg), !!sym(effect_wbg)), ~ ifelse(. %in% valid_scale_range, ., NA))) %>%
+    left_join(stakeholder_mapping_report, by = "Q1r") %>% 
+    filter(!is.na(stakeholder_group))
+
+  # Function to get stakeholder stats with significance
+  get_stakeholder_stats_with_sig <- function(df, varname, base_topic_label) {
+    df_clean <- df %>% filter(!is.na(!!sym(varname)))
+    
+    # Test significance
+    aov_p <- perform_anova_test(df_clean, varname, "stakeholder_group")
+    topic_sig <- !is.na(aov_p) && aov_p < 0.05
+    topic_label <- if (topic_sig) paste0(base_topic_label, "*") else base_topic_label
+    
+    # Calculate summary stats
+    df_clean %>%
+      group_by(stakeholder_group) %>%
+      summarise(
+        mean = round(mean(!!sym(varname), na.rm = TRUE), 2),
+        se = round(sd(!!sym(varname), na.rm = TRUE) / sqrt(n()), 3),
+        n = n(),
+        .groups = "drop"
+      ) %>%
+      mutate(
+        topic = topic_label,
+        stakeholder_label = stakeholder_group
+      )
+  }
+
+  # Calculate stats for all three measures
+  trust_stats <- get_stakeholder_stats_with_sig(df_slide14, trust_wbg, paste0("Trust the WBG to do what is right for ", country_name))
+  relevance_stats <- get_stakeholder_stats_with_sig(df_slide14, relevance_wbg, paste0("Relevant role in the development of ", country_name))
+  effectiveness_stats <- get_stakeholder_stats_with_sig(df_slide14, effect_wbg, paste0("Effectiveness in helping ", country_name, " achieve development results"))
+
+  # Combine and order data
+  slide14_data <- bind_rows(trust_stats, relevance_stats, effectiveness_stats)
+
+  # Create ordering based on the original FY26 categories
+  stakeholder_order <- stakeholder_mapping_report %>%
+    filter(!is.na(stakeholder_group)) %>%
+    pull(stakeholder_group) %>%
+    unique()
+
+  slide14_data <- slide14_data %>%
+    mutate(stakeholder_label = factor(stakeholder_label, levels = stakeholder_order))
+
+  # Create chart
+  chart_slide14 <- create_grouped_bar_chart(
+    data = slide14_data,
+    x_var = "topic",
+    y_var = "mean",
+    group_var = "stakeholder_label"
+  )
+
+  # Populate slide
+  ppt_output_14 <- ppt %>%
+    on_slide(index = slide_ids[["14"]]) %>%
+    ph_with(
+      value = chart_slide14,
+      location = ph_location(left = 6.67, top = 0.62, width = 6.35, height = 5.75, newlabel = "kpi_stakeholders"))
+
+  ppt <- ppt_output_14
+} else {
+  message("Slide 14 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 15 - KPIs regional/institution
+
+```{r KPIs_regional_institution}
+if (!15L %in% skip_slides) {
+  sav25 <- read_sav(file_paths$benchmark_data)
+  required_benchmark <- c("country", "region", "institution", "year", "A1_2", "A2_1", "A3_1")
+  if (!is.na(benchmark_afr_region_code)) required_benchmark <- c(required_benchmark, "AFR_region")
+  stopifnot(all(required_benchmark %in% names(sav25)))
+  country_kpi <- df_current %>% summarise(across(all_of(c(trust_wbg, relevance_wbg, effect_wbg)), ~ mean(.x, na.rm = TRUE))) %>%
+    set_names(c("Trust", "Relevance", "Effectiveness")) %>% pivot_longer(everything(), names_to = "Question", values_to = "Mean") %>%
+    mutate(group = paste(country_name, current_year))
+  sav25_yr <- sav25 %>% mutate(country_label = as.character(as_factor(country, levels = "labels"))) %>%
+    filter(as.numeric(year) == benchmark_year_code, country_label != benchmark_country_label) %>%
+    mutate(across(c(A1_2, A2_1, A3_1), ~ ifelse(as.numeric(.x) %in% 1:10, as.numeric(.x), NA_real_)))
+  region_data <- filter(sav25_yr, as.numeric(region) == benchmark_region_code)
+  if (!is.na(benchmark_afr_region_code)) region_data <- filter(region_data, as.numeric(AFR_region) == benchmark_afr_region_code)
+  inst_data <- filter(sav25_yr, as.numeric(institution) == benchmark_institution_code)
+  if (!nrow(region_data) || !nrow(inst_data)) stop("Benchmark subset is empty. Check configured codes.")
+  # Preserve original Rmd's respondent-weighted mean; not the separate OPCS equal-country calculation.
+  compute_kpi <- function(data, group_label) {
+    data %>% summarise(Trust = mean(A1_2, na.rm = TRUE), Relevance = mean(A2_1, na.rm = TRUE), Effectiveness = mean(A3_1, na.rm = TRUE)) %>%
+      pivot_longer(everything(), names_to = "Question", values_to = "Mean") %>% mutate(group = group_label)
+  }
+  regional_kpi <- compute_kpi(region_data, paste(benchmark_region_label, benchmark_year_label))
+  institut_kpi <- compute_kpi(inst_data, paste(benchmark_institution_label, benchmark_year_label))
+  region_list <- paste(sort(unique(region_data$country_label)), collapse = ", ")
+  instiut_list <- paste(sort(unique(inst_data$country_label)), collapse = ", ")
+  question_labels <- c("Trust" = "Trust the WBG to do what is right", "Relevance" = "Relevant role in development", "Effectiveness" = "Effectiveness in helping achieve development results")
+  chart_data_15 <- bind_rows(country_kpi, regional_kpi, institut_kpi) %>% mutate(group = factor(group, levels = unique(group)), Question = unname(question_labels[Question]), Mean = round(Mean, 1))
+  chart_15 <- create_grouped_bar_chart(chart_data_15, "Question", "Mean", "group")
+  question_text_15 <- sprintf("%s regional countries included: %s\n%s IDA/IBRD countries included: %s", benchmark_year_label, region_list, benchmark_year_label, instiut_list)
+  ppt_output_15 <- populate_slide(
+    ppt, slide_ids[["15"]], question_text_15, chart_15,
+    text_location = ph_location(left = 7.75, top = 7, width = 5.16, height = 5),
+    chart_location = ph_location(left = 2.96, top = 1.81, width = 10.25, height = 5, newlabel = "KPI_yellow"))
+  ppt <- ppt_output_15
+} else {
+  message("Slide 15 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 17 - focus area
+
+```{r slide17_focus_area}
+if (!17L %in% skip_slides) {
+  focus_area_result <- process_multiselect_questions(
+    df_current,
+    areas_priority
+  )
+
+  chart_17 <- create_horizontal_bar_chart(
+    data = focus_area_result$data %>%
+      mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage",
+    xlab = "Percent of Respondents"
+  )
+
+  ppt <- ppt %>%
+    on_slide(index = slide_ids[["17"]]) %>%
+    ph_with(
+      value = chart_17,
+       location = ph_location(
+        left = 7,
+        top = 0.85,
+        width = 6,
+        height = 6.75,
+        newlabel = "barchart"
+      )
+    )
+} else {
+  message("Slide 17 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 19 - wbg supported
+
+```{r slide19_wbg_supported}
+if (!19L %in% skip_slides) {
+  # ─────────────────── bar chart ────────────────────────────────────────────────
+
+  b2_result <- process_single_choice(df_current, primary_focus)
+
+  # Create chart
+  chart_19 <- create_horizontal_bar_chart(
+    data = b2_result %>%
+      mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage",
+    ylab = "Percentage of Respondents"
+  ) %>%
+    chart_data_labels(num_fmt = "0%", show_val = TRUE)
+
+  # Populate slide
+  # ─────────────────── donut charts ────────────────────────────────────────────────
+
+  help_goals_summ <- summarise_donut_var(df_current, helpfulness)
+  help_goals_chart <- create_donut_like_chart(help_goals_summ)
+
+  effect_jobs_summ <- summarise_donut_var(df_current, effective_jobs)
+  effect_jobs_chart <- create_donut_like_chart(effect_jobs_summ)
+
+  ppt <- ppt %>%
+    on_slide(index = slide_ids[["19"]]) %>%
+    ph_with(value = chart_19, location = ph_location(left = 2.5, top = 2.4, width = 4, height = 4.3, newlabel = "barchart")) %>%
+    ph_with(value = help_goals_chart, location = ph_location(left = 10.3, top = 2.6,  width = 2.4, height = 2.1, newlabel = "donut")) %>%
+    ph_with(value = effect_jobs_chart, location = ph_location(left = 10.3, top = 4.7,  width = 2.4, height = 2.1, newlabel = "donut"))
+} else {
+  message("Slide 19 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 22 - JCR outcome
+
+```{r slide22_JCR_outcome}
+if (!22L %in% skip_slides) {
+  e3_awareness <- process_single_choice(df_current, unified_awareness)
+  e4_outcomes <- process_multiselect_questions(df_current, unified_outcomes)
+
+  chart_22_awareness <- create_donut_like_chart(
+    e3_awareness,
+    x = "text",
+    title = "Aware of unified leadership"
+  )
+
+  chart_22_outcomes <- create_horizontal_bar_chart(
+    data = e4_outcomes$data %>%
+      arrange(percentage) %>%
+      mutate(text = factor(text, levels = text)),
+    x_var = "text",
+    y_var = "percentage",
+    ylab = "Percentage of Respondents"
+  )
+
+  ppt_output_22 <- ppt %>%
+    on_slide(index = slide_ids[["22"]]) %>%
+    ph_with(value = chart_22_awareness, location = ph_location(left = 1.85, top = 2.35, width = 3.25, height = 3.25, newlabel = "e3_awareness")) %>%
+    ph_with(value = chart_22_outcomes, location = ph_location(left = 5.15, top = 1.85, width = 7.65, height = 5.35, newlabel = "e4_outcomes"))
+
+  ppt <- ppt_output_22
+} else {
+  message("Slide 22 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 24 - greatest value
+
+```{r slide24_greatest_value}
+if (!24L %in% skip_slides) {
+  # Process multi-select data for D1 variables
+  d1_result <- process_multiselect_questions(df_current, value_most)
+
+  # Create chart
+  chart_24 <- create_horizontal_bar_chart(
+    data = d1_result$data %>% mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage",
+    ylab = "Percentage of Respondents"
+  )
+
+  ###################### Donut ############################
+
+  knowledge_contr_d <- summarise_donut_var(df_current, knowledge_contr)
+  contr_chart <- create_donut_like_chart(knowledge_contr_d, title = NULL)
+
+  ppt_output_24 <- ppt %>%
+    on_slide(index = slide_ids[["24"]]) %>%
+    ph_with(value = chart_24, location = ph_location(left = 2.15, top = 2.42, width = 5.5, height = 4.3, newlabel = "barchart")) %>%
+    ph_with(value = contr_chart, location = ph_location(left = 8.78, top = 2.98, width = 5.17, height = 4.78, newlabel = "half_donut"))
+
+  ppt <- ppt_output_24
+} else {
+  message("Slide 24 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 25 - financial support
+
+```{r slide25_financial_support}
+if (!25L %in% skip_slides) {
+  d2_summary <- process_scale_items(df_current, fininst_q)
+
+  chart_25_financing <- create_horizontal_bar_chart(
+    data = d2_summary %>% mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "Mean",
+    ylab = "Mean rating (1-10)"
+  )
+
+  ppt_output_25 <- ppt %>%
+    on_slide(index = slide_ids[["25"]]) %>%
+    ph_with(value = chart_25_financing, location = ph_location(left = 2.0, top = 2.2, width = 10.5, height = 4.7, newlabel = "d2_financing"))
+
+  ppt <- ppt_output_25
+} else {
+  message("Slide 25 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 26 - knowledge used
+
+```{r slide26_knowledge_used}
+if (!26L %in% skip_slides) {
+  # Process multi-select data for D4 variables
+  d4_result <- process_multiselect_questions(df_current, knowledge_used)
+
+  # Reorder "I have not used WBG knowledge work" to the last
+  d4_summary_26 <- d4_result$data %>%
+    arrange(desc(percentage)) %>%
+    arrange(text == "I have not used WBG knowledge work")
+
+  # Create chart
+  chart_26 <- create_horizontal_bar_chart(
+    data = d4_summary_26 %>% mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage",
+    ylab = "Percentage of Respondents"
+  )
+
+  ################################ Donut ###############################################
+
+  knowledge_qual <- summarise_donut_var(df_current, knowledge_qualit)
+  qual_chart <- create_donut_like_chart(knowledge_qual, title = NULL)
+
+  ppt_output_26 <- ppt %>%
+    on_slide(index = slide_ids[["26"]]) %>%
+    ph_with(value = chart_26, location = ph_location(left = 2.19, top = 2.25, width = 5.5, height = 4.3, newlabel = "barchart")) %>%
+    ph_with(value = qual_chart, location = ph_location(left = 8.3, top = 3.02, width = 4.87, height = 3.73, newlabel = "donut"))
+
+  ppt <- ppt_output_26
+} else {
+  message("Slide 26 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 28 - influenc on policy
+
+```{r slide28_influenc_on_policy}
+if (!28L %in% skip_slides) {
+  d_infl1_q <- process_single_choice(df_current, influence_gov)
+  infl1_q_chart <- create_donut_like_chart(d_infl1_q, x = "text")
+  d_infl2_q <- process_single_choice(df_current, influence_private)
+  infl2_q_chart <- create_donut_like_chart(d_infl2_q, x = "text")
+
+  influence_ex <- summarise_donut_var(df_current, influence_extent)
+  infl3_q_chart <- create_donut_like_chart(influence_ex, title = NULL)
+
+  ppt_output_28 <- ppt %>%
+    on_slide(index = slide_ids[["28"]]) %>%
+    ph_with(value = infl1_q_chart, location = ph_location(left = 1.95,  top = 1.94, width = 4, height = 3.13,  newlabel = "donut")) %>%
+    ph_with(value = infl2_q_chart, location = ph_location(left = 5.33,  top = 2.94, width = 4, height = 3.13,  newlabel = "donut")) %>%
+    ph_with(value = infl3_q_chart, location = ph_location(left = 8.94, top = 1.97, width = 4, height = 3.13,  newlabel = "donut"))
+
+  ppt <- ppt_output_28
+} else {
+  message("Slide 28 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 31 - partnership
+
+```{r slide31_partnership}
+if (!31L %in% skip_slides) {
+  collab_crossyear <- make_crossyear(crossyear, collab_q, current_year, if (use_history) previous_year else NULL)
+
+  # Create chart
+  chart_31 <- create_grouped_bar_chart(
+    data = collab_crossyear ,
+    x_var = "text",
+    y_var = "Mean",
+    group_var = "Year"
+  )  
+
+  #---------------------------------- Donut -------------------------------------#
+
+  partner_gov_chart_d <- summarise_donut_var(df_current, partner_gov)
+  partner_gov_chart <- create_donut_like_chart(partner_gov_chart_d, title = NULL)
+
+  partner_private_d <- summarise_donut_var(df_current, partner_private)
+  partner_private_chart <- create_donut_like_chart(partner_private_d, title = NULL)
+
+
+  ppt_output_31 <- ppt %>%
+    on_slide(index = slide_ids[["31"]]) %>%
+    ph_with(value = chart_31, location = ph_location(left = 0.5, top = 2.25, width = 5.5, height = 4.3, newlabel = "year_comp")) %>%
+    ph_with(value = partner_gov_chart, location = ph_location(left = 10.2, top = 0.55, width = 2.75, height = 1.75, newlabel = "partner_gov")) %>%
+    ph_with(value = partner_private_chart, location = ph_location(left = 10.2, top = 2.75, width = 2.75, height = 1.75, newlabel = "partner_private"))
+
+  ppt <- ppt_output_31
+} else {
+  message("Slide 31 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 32 - to collaborate
+
+```{r slide32_to_collaborate}
+if (!32L %in% skip_slides) {
+  c3_result <- process_multiselect_questions(df_current, collab_more)
+
+  chart_32 <- create_horizontal_bar_chart(
+    data = c3_result$data %>% mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage")
+
+  ppt_output_32 <- ppt %>%
+    on_slide(index = slide_ids[["32"]]) %>%
+    ph_with(value = chart_32,location =  ph_location(left = 7.25, top = 0.75, width = 5.75, height = 6, newlabel = "barchart"))
+
+  ppt <- ppt_output_32
+} else {
+  message("Slide 32 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 33 - challenge PS
+
+```{r slide33_challenge_PS}
+if (!33L %in% skip_slides) {
+  reform_result <- process_multiselect_questions(df_current, reform_fail)
+
+  # Create chart
+  chart_reform <- create_horizontal_bar_chart(
+     data = reform_result$data %>% mutate(text = factor(text, levels = rev(text))),
+     x_var = "text",
+     y_var = "percentage"
+  )
+
+  dev_challen <- process_multiselect_questions(df_current, challenges_private)
+
+  # Create chart
+  chart_dev_challen <- create_horizontal_bar_chart(
+    data = dev_challen$data %>% mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage"
+  )
+
+  ppt_output_33 <- ppt %>%
+    on_slide(index = slide_ids[["33"]]) %>%
+    ph_with(value = chart_reform, location = ph_location(left = 0.54, top = 2.03, width = 6.47, height = 5.3, newlabel = "barchart")) %>%
+    ph_with(value = chart_dev_challen,location =  ph_location(left = 6.67, top = 2.08, width = 6.47, height = 5.3, newlabel = "barchart"))
+
+  ppt <- ppt_output_33
+} else {
+  message("Slide 33 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 35 - comms
+
+```{r slide35_comms}
+if (!35L %in% skip_slides) {
+  f1_transposed <- comms_transposed(df_group, fd, group_col = "Q1r", item_regex = pref_source) %>%
+    rename_with(~ recode(.x, !!!stakeholder_header_labels), -Item)
+
+  # --- Flextable for slide (0-decimal % formatting) ---
+  ft_35 <- flextable(f1_transposed) %>%
+    autofit() %>%
+    theme_vanilla() %>%
+    align(align = "center", part = "all") %>%
+    align(j = "Item", align = "left", part = "body") %>%
+    fontsize(size = 10, part = "all") %>%
+    colformat_num(
+      j = setdiff(colnames(f1_transposed), "Item"),
+      digits = 0, suffix = "%"
+    )
+
+  # --- Drop into slide 35 using your existing populate_slide() and ppt object ---
+  ppt_output_35 <- ppt %>%
+    on_slide(index = slide_ids[["35"]]) %>%
+      ph_with(
+      value = ft_35,
+      location = ph_location(left = 1.85, top = 2.0, width = 11.0, height = 4.9)
+  )
+
+  ppt <- ppt_output_35
+} else {
+  message("Slide 35 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 36 - recall sources
+
+```{r slide35_recall_sources}
+if (!36L %in% skip_slides) {
+  f2_result <- process_single_choice(df_current, recall_recent)
+  chart_36_recent <- create_donut_like_chart(
+    f2_result,
+    x = "text",
+    title = "Recall seeing or hearing about the WBG"
+  )
+
+  f3_result <- process_multiselect_questions(df_current, recall_where)
+  chart_36_where <- create_horizontal_bar_chart(
+    data = f3_result$data %>% mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage",
+    ylab = "Percentage of Respondents"
+  )
+
+  f4_result <- process_multiselect_questions(df_current, recall_what)
+
+  chart_36_what <- create_horizontal_bar_chart(
+     data = f4_result$data %>% mutate(text = factor(text, levels = rev(text))),
+     x_var = "text",
+     y_var = "percentage",
+     ylab = "Percentage of Respondents"
+  )
+
+  ppt_output_36 <- ppt %>%
+    on_slide(index = slide_ids[["36"]]) %>%
+    ph_with(value = chart_36_recent, location = ph_location(left = 1.85, top = 2.2, width = 3.0, height = 3.0, newlabel = "f2_recall")) %>%
+    ph_with(value = chart_36_where, location = ph_location(left = 4.8, top = 2.0, width = 4.0, height = 5.15, newlabel = "f3_where")) %>% 
+    ph_with(value = chart_36_what, location = ph_location(left = 8.8, top = 1.9, width = 4.1, height = 5.25, newlabel = "f4_what"))
+
+  ppt <- ppt_output_36
+} else {
+  message("Slide 36 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 37 - comms2
+
+```{r slide37_comms2}
+if (!37L %in% skip_slides) {
+  # --- Build the table with your current df and fd lookup ---
+  f5_transposed <- comms_transposed(df_group, fd, group_col = "Q1r", item_regex = pref_info) %>%
+    rename_with(~ recode(.x, !!!stakeholder_header_labels), -Item)
+
+  # --- Flextable for slide (0-decimal % formatting) ---
+  ft_37 <- flextable(f5_transposed) %>%
+    autofit() %>%
+    theme_vanilla() %>%
+    align(align = "center", part = "all") %>%
+    align(j = "Item", align = "left", part = "body") %>%
+    fontsize(size = 10, part = "all") %>%
+    colformat_num(
+      j = setdiff(colnames(f5_transposed), "Item"),
+      digits = 0, suffix = "%"
+    )
+
+  ppt_output_37 <- ppt %>%
+    on_slide(index = slide_ids[["37"]]) %>%
+    ph_with(
+      value = ft_37,
+      location = ph_location(left = 1.85, top = 2.0, width = 11.0, height = 4.9)
+  )
+
+  ppt <- ppt_output_37
+} else {
+  message("Slide 37 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 39 - demo1
+
+```{r slide39_demo1}
+if (!39L %in% skip_slides) {
+  collab <- process_single_choice(df_current, "Q3")
+  collab_chart <- create_donut_like_chart(collab, x = "text")
+  d_sex_q <- process_single_choice(df_current, sex_q)
+  sex_q_chart <- create_donut_like_chart(d_sex_q, x = "text")
+  d_geo_q <- process_single_choice(df_current, geo_q)
+  d_geo_q_chart <- create_horizontal_bar_chart(d_geo_q, "text", "percentage")
+
+  ################################################################
+  dem4_collab <- process_multiselect_questions(df_current, collab_WBG_who)
+
+  # Create chart
+  dem4_collab_chart <- create_horizontal_bar_chart(
+    data = dem4_collab$data %>% mutate(text = factor(text, levels = rev(text))),
+    x_var = "text",
+    y_var = "percentage"
+  )
+
+  ppt_output_39 <- ppt %>%
+    on_slide(index = slide_ids[["39"]]) %>%
+    ph_with(value = collab_chart, location = ph_location(left = 4, top = 1.2, width = 4, height = 4, newlabel = "donut")) %>%
+    ph_with(value = sex_q_chart, location = ph_location(left = 8.94, top = 4.58, width = 3.01, height = 2.91, newlabel = "donut")) %>%
+    ph_with(value = d_geo_q_chart, location = ph_location(left = 2.14, top = 4.77, width = 5.3, height = 2.4, newlabel = "barchart")) %>% 
+    ph_with(value = dem4_collab_chart, location = ph_location(left = 8.38 , top = 1.87, width = 4.38, height = 1.77, newlabel = "barchart"))
+
+  ppt <- ppt_output_39
+} else {
+  message("Slide 39 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 40 - demo2
+
+```{r slide40_demo2}
+if (!40L %in% skip_slides) {
+  d_age_q <- process_single_choice(df_current, age_q)
+  d_age_q_chart <- create_horizontal_bar_chart(d_age_q, "text", "percentage")
+  d_level_q <- process_single_choice(df_current, level_q)
+  d_level_q_chart <- create_horizontal_bar_chart(d_level_q, "text", "percentage")
+
+  ppt_output_40 <- ppt %>%
+    on_slide(index = slide_ids[["40"]]) %>%
+    ph_with(value = d_age_q_chart, location = ph_location(left = 8.23, top = 2, width = 4.68, height = 3.6, newlabel = "barchart")) %>%
+    ph_with(value = d_level_q_chart,location =  ph_location(left = 2.14, top = 2.31, width = 4.68, height = 3.6, newlabel = "barchart"))
+
+  ppt <- ppt_output_40
+} else {
+  message("Slide 40 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Slide 41 - shareholder mapping
+
+```{r slide41_shareholder_mapping}
+if (!41L %in% skip_slides) {
+  # Use standardized comparison mapping
+  stakeholder_mapping <- stakeholder_mapping_comparison
+
+  # Calculate stakeholder percentages using non-missing N as base
+  current_total <- sum(!is.na(df_current$Q1))
+  previous_total <- sum(!is.na(df_previous$Q1))
+  current_codes <- unlist(lapply(stakeholder_mapping$current_nums, parse_nums))
+  previous_codes <- unlist(lapply(stakeholder_mapping$previous_nums, parse_nums))
+  if (anyDuplicated(current_codes) || anyDuplicated(previous_codes) ||
+      !all(na.omit(df_current$Q1) %in% current_codes) || !all(na.omit(df_previous$Q1) %in% previous_codes) ||
+      current_total == 0 || previous_total == 0) stop("Incomplete/overlapping methodology Q1 mapping.")
+
+  stakeholder_comparison <- data.frame(
+    label = character(),
+    current_count = numeric(),
+    previous_count = numeric(),
+    current_pct = numeric(),
+    previous_pct = numeric(),
+    stringsAsFactors = FALSE
+  )
+
+  for(i in 1:nrow(stakeholder_mapping)) {
+    label <- stakeholder_mapping$label[i]
+    
+    # Current year calculation
+    current_nums <- parse_nums(stakeholder_mapping$current_nums[i])
+    current_count <- sum(df_current$Q1 %in% current_nums, na.rm = TRUE)
+    current_pct <- round(current_count / current_total * 100, 0)
+    
+    # Previous year calculation
+    previous_nums <- parse_nums(stakeholder_mapping$previous_nums[i])
+    previous_count <- sum(df_previous$Q1 %in% previous_nums, na.rm = TRUE)
+    previous_pct <- round(previous_count / previous_total * 100, 0)
+    
+    stakeholder_comparison <- rbind(stakeholder_comparison, data.frame(
+      label = label,
+      current_count = current_count,
+      previous_count = previous_count,
+      current_pct = current_pct,
+      previous_pct = previous_pct
+    ))
+  }
+
+  # Create final comparison table
+  stakeholder_comparison_table <- stakeholder_comparison %>%
+    transmute(
+      `Stakeholder Category` = label,
+      !!previous_year := paste0(previous_pct, "%"),
+      !!current_year := paste0(current_pct, "%")
+    ) %>%
+    add_row(
+      `Stakeholder Category` = "Total Number of Respondents",
+      !!previous_year := as.character(previous_total),
+      !!current_year := as.character(current_total)
+    )
+
+  ft_41 <- flextable(stakeholder_comparison_table) %>%
+    theme_vanilla() %>%
+    autofit() %>%
+    fontsize(size = 8, part = "all") %>%
+    align(j = 2:3, align = "center", part = "all")
+
+  ppt <- ppt %>%
+    on_slide(index = slide_ids[["41"]]) %>%
+    ph_with(
+      value = ft_41,
+      location = ph_location(left = 7.75, top = 0.85, width = 5.1, height = 5.6, newlabel = "stakeholder_comparison")
+    )
+
+
+  # Display results
+  print(stakeholder_comparison_table)
+
+  # Verification
+  cat("\nVerification:\n")
+  cat(paste(previous_year, "percentages sum:", sum(stakeholder_comparison$previous_pct), "\n"))
+  cat(paste(current_year, "percentages sum:", sum(stakeholder_comparison$current_pct), "\n"))
+} else {
+  message("Slide 41 skipped: finish/remove the corresponding template slide manually.")
+}
+```
+
+### Final export
+
+```{r final_export}
+dir.create(dirname(output_file), recursive = TRUE, showWarnings = FALSE)
+print(ppt, target = output_file)
+cat("Report saved:", output_file, "\n")
+if (length(skip_slides)) message("Skipped original slide IDs: ", paste(skip_slides, collapse = ", "), ". Complete or remove manually.")
+if (!use_history) message("No historical comparison: adjust historical chart captions/layout manually (especially slides 6, 10, 11, 12, 31, 41).")
+message("Review all titles, chart data/formatting, qualitative text, fieldwork dates, sample sizes and template-only slides before publication.")
+```

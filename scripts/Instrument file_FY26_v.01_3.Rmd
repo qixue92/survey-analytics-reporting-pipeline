@@ -1,0 +1,167 @@
+---
+title: "COS Instrument file FY26"
+author: "ECRBI"
+output: html_document
+---
+
+```{r libraries}
+library(tidyverse)
+library(readxl)
+library(haven)
+```
+
+### COUNTRY-SPECIFIC CONFIGURATION (review against the final questionnaire)
+
+```{r country_config}
+# Normally inherited from Data Preparation. Edit the fallback only when starting from an existing data file.
+if (!exists("country_name")) country_name <- "Uganda"
+if (!exists("current_year")) current_year <- "FY26"
+sav_file <- "Survey Data/raw/Uganda FY26 labels.sav" # Replace with the actual English Qualtrics SAV filename
+excel_file <- file.path("Survey Data", paste(country_name, "COS", current_year, "data.xlsx"))
+open_end <- if (exists("qual_cols")) qual_cols else c("B1", "B4", "C5", "D8", "E1", "G4")
+prop_q <- c("Q1", "Q3", "B2", "D6", "D7", "F2", "H1", "H2", "H3", "H4")
+# Explicit question families: avoid classification based only on observed variation.
+# Compare these lists to the country's questionnaire. A group name includes its _items.
+scale_groups <- c("Q2", "A1", "A2", "A3", "A4", "A5", "B3", "B5", "C1", "C2", "C4", "D2", "D3", "D5", "D9")
+multiselect_groups <- c("Q4", "C3", "D1", "D4", "E2", "F1", "F3", "F4", "F5", "G1", "G2", "G3")
+# Set TRUE only for Qualtrics exports where missing option cells in an answered
+# multi-select question mean not selected. All-missing rows remain missing.
+multiselect_missing_as_zero <- TRUE
+# Optional country-specific edits to SAV label text: named by exact question/option code.
+label_overrides <- character()
+# Direct mapping of report tags; example values based on Uganda FY26 questionnaire.
+# Review exact sub-item suffixes and use NA_character_ for absent questions.
+question_vars <- list(
+  collab_WBG_who = "Q4", trust_org = "A1", relevance_org = "A2",
+  effect_org = "A3", effectiveness_q = "A4", more_jobs = "A5",
+  primary_focus = "B2", helpfulness = "B3", effective_jobs = "B5",
+  collab_q = "C1", partner_gov = "C2_1", partner_private = "C2_2", partner_cso = "C4", collab_more = "C3",
+  value_most = "D1", fininst_q = "D2", knowledge_contr = "D3", knowledge_used = "D4", knowledge_qualit = "D5",
+  influence_gov = "D6", influence_private = "D7", influence_extent = "D9",
+  areas_priority = "E2", unified_awareness = NA_character_, unified_outcomes = NA_character_,
+  pref_source = "F1", recall_recent = "F2", recall_where = "F3", recall_what = "F4", pref_info = "F5",
+  reform_fail = "G2", challenges_private = "G3", sex_q = "H1", age_q = "H2", level_q = "H3", geo_q = "H4"
+)
+```
+
+### General data setup and question classification
+
+```{r load_data}
+sav_data <- read_sav(sav_file)
+excel_data <- read_excel(excel_file)
+stopifnot(nrow(excel_data) > 0, all(c("Q1", "Q2", "Q3") %in% names(excel_data)))
+# Keep all respondent and audit fields, but analyze only named questionnaire variables.
+column_names <- names(excel_data)[str_detect(names(excel_data), "^[A-HQ][0-9]+(_[A-Za-z0-9]+)*$") &
+  !str_detect(names(excel_data), regex("_TEXT$", ignore_case = TRUE)) & !names(excel_data) %in% open_end]
+missing_labels <- setdiff(column_names, names(sav_data))
+if (length(missing_labels)) stop("Variables not found in the SAV: ", paste(missing_labels, collapse = ", "))
+
+excel_data <- excel_data %>% mutate(across(all_of(column_names), ~ {
+  x <- trimws(as.character(.x))
+  x[x %in% c("", "-99")] <- NA_character_
+  value <- suppressWarnings(as.numeric(x))
+  if (any(!is.na(x) & is.na(value))) stop("Non-numeric value in ", cur_column())
+  value
+}))
+```
+
+```{r q_type}
+# Handle family prefixes without accidentally selecting Q10 when processing Q1.
+family_items <- function(group, vars) vars[vars == group | startsWith(vars, paste0(group, "_"))]
+score_q <- unique(unlist(lapply(scale_groups, family_items, vars = column_names), use.names = FALSE))
+mean_q <- unique(unlist(lapply(multiselect_groups, family_items, vars = column_names), use.names = FALSE))
+batch <- multiselect_groups
+batch_likert <- scale_groups
+co <- c(prop_q, score_q, mean_q)
+if (anyDuplicated(co)) stop("A variable is classified in more than one question type. Review the configuration.")
+if (length(setdiff(co, column_names))) stop("Configured variables absent: ", paste(setdiff(co, column_names), collapse = ", "))
+if (length(setdiff(column_names, co))) stop("Unclassified survey variables: ", paste(setdiff(column_names, co), collapse = ", "))
+if (any(!vapply(c(batch, batch_likert), function(q) length(family_items(q, column_names)) > 0, logical(1)))) stop("A configured question family is absent.")
+
+# Preserve 11 for Appendix A DK counts; only 0 / out-of-range scale values are missing.
+for (v in score_q) {
+  x <- excel_data[[v]]
+  if (any(!is.na(x) & !x %in% 0:11)) stop("Unexpected scale code in ", v)
+  excel_data[[v]][which(x == 0)] <- NA_real_
+}
+for (q in batch) {
+  vars <- family_items(q, mean_q)
+  if (any(!vapply(excel_data[vars], function(x) all(is.na(x) | x %in% c(0, 1)), logical(1)))) stop("Non-binary multi-select values in ", q, ". Review special coding (e.g., fractional B2).")
+  if (multiselect_missing_as_zero) {
+    answered <- rowSums(!is.na(excel_data[vars])) > 0
+    for (v in vars) excel_data[[v]][answered & is.na(excel_data[[v]])] <- 0
+  }
+}
+print(tibble(type = c("Single choice", "Scale items", "Multi-select items"), n = c(length(prop_q), length(score_q), length(mean_q))))
+```
+
+### Question labels from SPSS
+
+```{r retrieve_labels}
+var_names <- column_names
+# Keep the SPSS labels as source of truth. Remove only the question/option separator
+# and selection-instruction boilerplate; never derive labels from response frequencies.
+raw_labels <- vapply(var_names, function(v) {
+  x <- attr(sav_data[[v]], "label")
+  if (is.null(x)) NA_character_ else as.character(x)[1]
+}, character(1))
+if (any(is.na(raw_labels) | trimws(raw_labels) == "")) stop("Missing SAV variable labels: ", paste(names(raw_labels)[is.na(raw_labels) | trimws(raw_labels) == ""], collapse = ", "))
+selection_prefix <- regex("^.*(?:Selected Choice|\\((?:Select all that apply|Select up to [^)]*|Choose no more than [^)]*)\\))\\s*[-:]*\\s*", ignore_case = TRUE)
+data2_long <- tibble(q_num = var_names, q_text = unname(raw_labels)) %>%
+  mutate(q_text2 = case_when(
+    q_num %in% prop_q ~ str_remove(q_text, regex("\\s-\\sSelected Choice.*$", ignore_case = TRUE)),
+    q_num %in% c(mean_q, score_q) & str_detect(q_num, "_") ~ str_remove(str_replace(q_text, "^.*?\\s-\\s", ""), selection_prefix),
+    TRUE ~ q_text),
+    q_text2 = str_squish(q_text2))
+new_rows <- map_dfr(c(batch, batch_likert), function(q) {
+  if (q %in% var_names) return(NULL)
+  v <- family_items(q, var_names)[1]
+  x <- raw_labels[[v]]
+  question <- if (q == "B1") sub("-[^-]*$", "", x) else str_replace(x, "\\s-\\s.*$", "")
+  tibble(q_num = q, q_text = x, q_text2 = str_squish(question))
+})
+fd <- bind_rows(data2_long, new_rows) %>% transmute(Question = q_num, text = q_text2)
+label_df <- map_dfr(prop_q, function(v) {
+  a <- attr(sav_data[[v]], "labels")
+  if (!length(a)) stop("Missing single-choice value labels in SAV: ", v)
+  a <- a[!unname(a) %in% -99]
+  if (any(!is.na(excel_data[[v]]) & !excel_data[[v]] %in% unname(a))) stop("Unlabelled single-choice response in ", v)
+  tibble(Question = paste0(v, "_", unname(a)), text = names(a))
+})
+fd <- bind_rows(fd, label_df) %>% mutate(text = str_squish(str_replace(text, regex("Other \\(please specify\\):?", ignore_case = TRUE), "Other")))
+if (length(label_overrides)) {
+  stopifnot(all(names(label_overrides) %in% fd$Question))
+  fd$text[match(names(label_overrides), fd$Question)] <- unname(label_overrides)
+}
+if (any(is.na(fd$text) | !nzchar(fd$text))) stop("Empty question/option labels. Review SAV labels and label_overrides.")
+if (anyDuplicated(fd$Question)) stop("Duplicate label keys. Review SAV labels and question classifications.")
+for (q in c(batch, batch_likert, prop_q)) {
+  vars <- if (q %in% prop_q) paste0(q, "_", unname(attr(sav_data[[q]], "labels"))) else family_items(q, c(score_q, mean_q))
+  labels <- fd$text[match(vars, fd$Question)]
+  labels <- labels[!is.na(labels)]
+  if (anyDuplicated(labels)) stop("Duplicate item text in ", q, ". Review label_overrides before generating charts.")
+}
+ques <- setNames(as.list(fd$text), fd$Question)
+# Append the scale endpoints to group headers only, not the response labels.
+for (q in batch_likert) {
+  v <- family_items(q, score_q)[1]
+  a <- attr(sav_data[[v]], "labels")
+  endpoints <- names(a)[match(c(1, 10), unname(a))]
+  if (length(endpoints) == 2 && all(!is.na(endpoints))) ques[[q]] <- paste0(ques[[q]], " (", paste(endpoints, collapse = "; "), ")")
+}
+```
+
+### Tagging for report generation
+
+```{r identify_q}
+# Preserve the existing object names used by the R Markdown report.
+# Verify exact question mappings; do not choose approximate matches.
+known_tags <- unlist(question_vars, use.names = FALSE)
+known_tags <- known_tags[!is.na(known_tags)]
+missing_tags <- setdiff(known_tags, names(ques))
+if (length(missing_tags)) stop("Report tags missing from the instrument: ", paste(missing_tags, collapse = ", "))
+list2env(question_vars, envir = environment())
+# Review the exact matched question labels in the console before using the report.
+print(tibble(tag = names(question_vars), variable = unlist(question_vars),
+  text = vapply(question_vars, function(v) if (is.na(v)) "Not in questionnaire" else ques[[v]], character(1))), n = Inf)
+```
